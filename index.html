@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Type" content="application/json">
+</head>
+<body>
+    <script>
+        // Cache configuration
+        const CACHE_PREFIX = 'domain_cache_';
+        const CACHE_DURATION = 2 * 60 * 60 * 1000; // 2 hours
+        const PLAYER_URL = 'https://allmovieland.link/player.js';
+
+        function extractDomainFromUrl(url) {
+            try {
+                const urlObject = new URL(url);
+                return urlObject.origin;
+            } catch (error) {
+                return null;
+            }
+        }
+
+        function generateCacheKey(url) {
+            // Create a simple hash of the URL for cache key
+            let hash = 0;
+            for (let i = 0; i < url.length; i++) {
+                const char = url.charCodeAt(i);
+                hash = ((hash << 5) - hash) + char;
+                hash = hash & hash; // Convert to 32-bit integer
+            }
+            return CACHE_PREFIX + Math.abs(hash).toString(36);
+        }
+
+        function isCacheValid(cacheEntry) {
+            if (!cacheEntry) return false;
+            const now = Date.now();
+            return (now - cacheEntry.timestamp) < CACHE_DURATION;
+        }
+
+        function getFromCache(url) {
+            try {
+                const key = generateCacheKey(url);
+                const cached = localStorage.getItem(key);
+                
+                if (cached) {
+                    const cacheEntry = JSON.parse(cached);
+                    if (isCacheValid(cacheEntry)) {
+                        console.log('Cache HIT for:', url);
+                        return cacheEntry.domain;
+                    } else {
+                        console.log('Cache EXPIRED for:', url);
+                        localStorage.removeItem(key);
+                    }
+                }
+                
+                return null;
+            } catch (error) {
+                console.error('Cache read error:', error);
+                return null;
+            }
+        }
+
+        function setCache(url, domain) {
+            try {
+                const key = generateCacheKey(url);
+                const cacheEntry = {
+                    domain: domain,
+                    timestamp: Date.now()
+                };
+                
+                localStorage.setItem(key, JSON.stringify(cacheEntry));
+                console.log('Domain cached:', domain, 'for 2 hours');
+            } catch (error) {
+                console.error('Cache write error:', error);
+            }
+        }
+
+        async function fetchAndExtractDomain(playerUrl) {
+            try {
+                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(playerUrl)}`;
+                const response = await fetch(proxyUrl);
+                const data = await response.json();
+                
+                if (data.contents) {
+                    const domainMatch = data.contents.match(/AwsIndStreamDomain\s*=\s*['"`](https?:\/\/[^'"`]+)['"`]/);
+                    
+                    if (domainMatch && domainMatch[1]) {
+                        const fullDomain = domainMatch[1];
+                        const domain = extractDomainFromUrl(fullDomain);
+                        return domain;
+                    }
+                }
+                return null;
+            } catch (error) {
+                return null;
+            }
+        }
+
+        function cleanupExpiredCache() {
+            try {
+                const keys = Object.keys(localStorage);
+                let cleanedCount = 0;
+                
+                keys.forEach(key => {
+                    if (key.startsWith(CACHE_PREFIX)) {
+                        const cached = localStorage.getItem(key);
+                        if (cached) {
+                            const cacheEntry = JSON.parse(cached);
+                            if (!isCacheValid(cacheEntry)) {
+                                localStorage.removeItem(key);
+                                cleanedCount++;
+                            }
+                        }
+                    }
+                });
+                
+                if (cleanedCount > 0) {
+                    console.log('Cleaned up', cleanedCount, 'expired cache entries');
+                }
+            } catch (error) {
+                console.error('Cache cleanup error:', error);
+            }
+        }
+
+        function getCacheStats() {
+            try {
+                const keys = Object.keys(localStorage);
+                let totalEntries = 0;
+                let validEntries = 0;
+                let expiredEntries = 0;
+                
+                keys.forEach(key => {
+                    if (key.startsWith(CACHE_PREFIX)) {
+                        totalEntries++;
+                        const cached = localStorage.getItem(key);
+                        if (cached) {
+                            const cacheEntry = JSON.parse(cached);
+                            if (isCacheValid(cacheEntry)) {
+                                validEntries++;
+                            } else {
+                                expiredEntries++;
+                            }
+                        }
+                    }
+                });
+                
+                return { totalEntries, validEntries, expiredEntries };
+            } catch (error) {
+                console.error('Cache stats error:', error);
+                return { totalEntries: 0, validEntries: 0, expiredEntries: 0 };
+            }
+        }
+
+        async function getDomainWithCache(playerUrl) {
+            // Clean up expired cache entries first
+            cleanupExpiredCache();
+            
+            // First, try to get from cache
+            const cachedDomain = getFromCache(playerUrl);
+            if (cachedDomain) {
+                return cachedDomain;
+            }
+            
+            // If not in cache, fetch from URL
+            console.log('Fetching domain from:', playerUrl);
+            const domain = await fetchAndExtractDomain(playerUrl);
+            
+            if (domain) {
+                setCache(playerUrl, domain);
+                return domain;
+            }
+            
+            return null;
+        }
+
+        async function returnDomain() {
+            try {
+                const domain = await getDomainWithCache(PLAYER_URL);
+                
+                if (domain) {
+                    // Replace entire page content with JSON
+                    document.documentElement.innerHTML = JSON.stringify({domain: domain});
+                } else {
+                    document.documentElement.innerHTML = JSON.stringify({error: "Failed to extract domain"});
+                }
+            } catch (error) {
+                document.documentElement.innerHTML = JSON.stringify({error: "Error loading domain"});
+            }
+        }
+
+        // Start immediately
+        returnDomain();
+    </script>
+</body>
+</html>
